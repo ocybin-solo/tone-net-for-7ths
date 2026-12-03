@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>7th-Chord Tonnetz</title>
+<style>
+:root{--bg:#fafafa;--fg:#222;--panel:#e9e9ec;--ring:#111;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#15171a;--fg:#e8e8e8;--panel:#262a30;--ring:#fff;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#15171a;--fg:#e8e8e8;--panel:#262a30;--ring:#fff;color-scheme:dark}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--fg);font:14px system-ui,sans-serif;display:flex;flex-direction:column}
+#bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px 10px;background:var(--panel)}
+button,select{font:inherit}
+#bar button,#bar select{padding:6px 10px;border-radius:8px;border:1px solid #8886;background:var(--bg);color:var(--fg)}
+#bar label{display:flex;align-items:center;gap:6px}
+#wrap{flex:1;overflow:auto;min-height:0}
+canvas{display:block;touch-action:none;user-select:none;-webkit-user-select:none}
+#pads{--b:min(13.5vw,54px);display:flex;justify-content:space-around;padding:6px 8px;background:var(--panel)}
+.pad{display:grid;grid-template-columns:repeat(3,var(--b));grid-auto-rows:var(--b);gap:4px;touch-action:none;user-select:none;-webkit-user-select:none}
+.pad button{font-size:calc(var(--b)*.4);padding:0;border-radius:10px;border:1px solid #8886;background:var(--bg);color:var(--fg);touch-action:none}
+.pad button.mid{font-size:11px}
+.pad.inv button.on{background:#ff9800;color:#111}
+.pad.tri button.on{background:#00bcd4;color:#111}
+#hint{padding:4px 10px;font-size:12px;opacity:.75}
+@media (max-height:520px){#pads{position:fixed;left:0;right:0;bottom:6px;background:none;pointer-events:none;justify-content:space-between}.pad{pointer-events:auto;opacity:.92}}
+</style></head><body>
+<div id="bar">
+ <label>Tone <select id="tone"></select></label>
+ <span><button id="oD">&minus;</button> <b id="oL">Octave 3</b> <button id="oU">+</button></span>
+ <label>Zoom <input id="zoom" type="range" min="18" max="80" value="40"></label>
+ <button id="mode">Mode: Play</button> <button id="th">Dark mode</button> <button id="fs">Fullscreen</button>
+</div>
+<div id="wrap"><canvas id="cv"></canvas></div>
+<div id="pads"></div>
+<div id="hint">Play chords with your thumb on the net (hold, slide). Left pad = which corner note is the lowest (inversion, orange). Right pad = triad: each arrow drops the opposite corner. Tap an arrow again, or the middle button, to clear. Keyboard: W A S D = left pad, Shift + W A S D = right pad, Q / Shift + Q = clear.</div>
+<script>
+(function(){
+// ---------- Grid (transcribed from the image): notes at lattice points where r+c is odd, chords where r+c is even ----------
+const ROWS="6a7b7b80 303041415 859596a6 a1a2b2b30 37374848 b809091a1 51526263 6a7a7b8b8 b3040415 85859696a 1a2a2b3b 363747485 80809191 415252636 a6a7b7b8 b30304141 4859596a".split(" ");
+const note=(r,c)=>parseInt(ROWS[r][r%2==0?(c-1)/2:c/2],16);
+const TY=[[[0,4,7,10],[0,3,5,10],[0,3,6,10],[0,4,5,11]],[[0,4,5,10],[0,3,7,10],[0,4,6,11],[0,4,7,11]]];
+const NM=[['7','m11','ø7','Δ11'],['11','m7','Δ#11','Δ7']];
+const PC=['C','Db','D','Eb','E','F','F#','G','Ab','A','Bb','B'];
+const COL=['#e57373','#fff176','#aed581','#64b5f6'];
+const chords={};
+for(let r=1;r<=15;r++)for(let c=1;c<=15;c++){if((r+c)%2)continue;
+ const k=((c+5*r+2)/2)%4,p=r%2?0:1,ns=[note(r-1,c),note(r+1,c),note(r,c-1),note(r,c+1)],want=TY[p][k].slice().sort((a,b)=>a-b).join();
+ const root=ns.find(n=>ns.map(m=>(m-n+12)%12).sort((a,b)=>a-b).join()===want);
+ // pcs index: 0=top, 1=bottom, 2=left, 3=right corner
+ chords[r+','+c]={r,c,k,root,name:PC[root]+NM[p][k],pcs:ns};}
+const corners=ch=>[[ch.r-1,ch.c],[ch.r+1,ch.c],[ch.r,ch.c-1],[ch.r,ch.c+1]];
+const OPP=[1,0,3,2];
+// ---------- Sound: tiny additive engine ----------
+const TONES={
+ Sine:{p:[[1,1]],a:.02,s:1,d:1,rel:.25},
+ Flute:{p:[[1,1],[2,.3],[3,.12]],a:.07,s:1,d:1,rel:.3},
+ Piano:{p:[[1,1],[2,.5],[3,.3],[4,.15],[5,.1],[6,.06]],a:.005,s:.18,d:2.2,rel:.35},
+ Bell:{p:[[1,1],[2.76,.5],[5.4,.3],[8.93,.15]],a:.004,s:.12,d:3,rel:.6}};
+let ctx,master,oct=1,tone=TONES.Piano;
+function ensure(){if(!ctx){ctx=new(window.AudioContext||window.webkitAudioContext)();master=ctx.createGain();master.gain.value=.22;
+ const lim=ctx.createDynamicsCompressor();master.connect(lim);lim.connect(ctx.destination);}
+ if(ctx.state!=='running')ctx.resume();}
+function hold(midi){const f=440*Math.pow(2,(midi-69)/12),t=ctx.currentTime,g=ctx.createGain(),T=tone;
+ g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(.5,t+T.a);g.gain.setTargetAtTime(.5*T.s,t+T.a,T.d/3);g.connect(master);
+ const os=T.p.map(([m,a])=>{const o=ctx.createOscillator(),pg=ctx.createGain();o.frequency.value=f*m;pg.gain.value=a/T.p.length*1.6;o.connect(pg);pg.connect(g);o.start(t);return o});
+ return{g,os,rel:T.rel};}
+function release(v){const t=ctx.currentTime;v.g.gain.cancelScheduledValues(t);v.g.gain.setValueAtTime(v.g.gain.value,t);v.g.gain.setTargetAtTime(0,t,v.rel/4);v.os.forEach(o=>o.stop(t+v.rel*1.5+.1));}
+// ---------- Pad state: inv = corner that is lowest, tri = corner direction that stays (opposite corner is dropped) ----------
+let inv=null,tri=null;
+function plan(ch){
+ const keep=[0,1,2,3].filter(i=>tri===null||i!==OPP[tri]);
+ const useInv=inv!==null&&keep.includes(inv);
+ const bi=useInv?inv:keep.slice().sort((a,b)=>((ch.pcs[a]-ch.root+12)%12)-((ch.pcs[b]-ch.root+12)%12))[0];
+ const b=ch.pcs[bi],base=36+12*oct+b;
+ return{keep,bi,inv:useInv,midi:keep.map(i=>base+(ch.pcs[i]-b+12)%12).sort((x,y)=>x-y)};}
+// ---------- Board ----------
+const cv=document.getElementById('cv'),wrap=document.getElementById('wrap'),g2=cv.getContext('2d');
+let u=40,pad=24,dpr=1,playMode=true;const held=new Map(),act=new Set();
+function fit(){u=Math.max(+zoom.value,18);pad=u*.7;dpr=window.devicePixelRatio||1;const S=16*u+2*pad;cv.style.width=cv.style.height=S+'px';cv.width=cv.height=S*dpr;draw();}
+function rr(s,rad){g2.beginPath();g2.moveTo(-s/2+rad,-s/2);g2.arcTo(s/2,-s/2,s/2,s/2,rad);g2.arcTo(s/2,s/2,-s/2,s/2,rad);g2.arcTo(-s/2,s/2,-s/2,-s/2,rad);g2.arcTo(-s/2,-s/2,s/2,-s/2,rad);g2.closePath();}
+function draw(){const css=getComputedStyle(document.documentElement),fg=css.getPropertyValue('--fg').trim(),ring=css.getPropertyValue('--ring').trim(),bg=getComputedStyle(document.body).backgroundColor;
+ g2.setTransform(dpr,0,0,dpr,0,0);g2.clearRect(0,0,cv.width,cv.height);
+ const lit=new Set(),mark=new Map(),on=new Set();
+ held.forEach(h=>{on.add(h.key);corners(h.ch).forEach((a,i)=>{if(h.p.keep.includes(i)){mark.set(a.join(','),h.p.inv&&i===h.p.bi?2:1);lit.add(h.ch.pcs[i]);}})});
+ g2.textAlign='center';g2.textBaseline='middle';
+ for(const k in chords){const h=chords[k],x=pad+h.c*u,y=pad+h.r*u,isOn=on.has(k);
+  g2.save();g2.translate(x,y);g2.rotate(Math.PI/4);rr(isOn?1.08*u:.95*u,.25*u);g2.fillStyle=COL[h.k];g2.globalAlpha=lit.size&&!isOn?.55:1;g2.fill();
+  if(isOn){g2.lineWidth=Math.max(2,u*.06);g2.strokeStyle=ring;g2.stroke();}g2.restore();g2.globalAlpha=1;
+  g2.fillStyle='#111';let fs=u*.27;g2.font='700 '+fs+'px system-ui,sans-serif';const w=g2.measureText(h.name).width;if(w>u*.9){fs*=u*.9/w;g2.font='700 '+fs+'px system-ui,sans-serif';}
+  g2.fillText(h.name,x,y+fs*.05);}
+ for(let r=0;r<=16;r++)for(let c=0;c<=16;c++){if((r+c)%2==0)continue;
+  const p=note(r,c),x=pad+c*u,y=pad+r*u,m=mark.get(r+','+c);
+  if(m){g2.beginPath();g2.arc(x,y,u*.22,0,7);g2.fillStyle=m===2?'#ff9800':ring;g2.fill();g2.fillStyle=m===2?'#111':bg;}
+  else{if(lit.has(p)){g2.beginPath();g2.arc(x,y,u*.19,0,7);g2.fillStyle='#8886';g2.fill();}g2.fillStyle=fg;}
+  g2.font='600 '+u*.2+'px system-ui,sans-serif';g2.fillText(PC[p],x,y);}
+}
+// Only chords react to the finger; the small note names are labels only.
+function hit(ev){const b=cv.getBoundingClientRect(),r=(ev.clientY-b.top-pad)/u,c=(ev.clientX-b.left-pad)/u;let best=null,bd=9;
+ for(const k in chords){const h=chords[k],d=Math.abs(h.r-r)+Math.abs(h.c-c);if(d<bd){bd=d;best=h}}return bd<=.95?best:null;}
+function start(id,ch){const h=held.get(id);if(h)h.voices.forEach(release);if(!ch){held.delete(id);return}
+ const p=plan(ch);held.set(id,{key:ch.r+','+ch.c,ch,p,voices:p.midi.map(hold)});}
+function revoice(){held.forEach(h=>{h.voices.forEach(release);h.p=plan(h.ch);h.voices=h.p.midi.map(hold);});}
+cv.addEventListener('pointerdown',e=>{if(!playMode)return;ensure();cv.setPointerCapture(e.pointerId);act.add(e.pointerId);start(e.pointerId,hit(e));draw();e.preventDefault();});
+cv.addEventListener('pointermove',e=>{if(!act.has(e.pointerId))return;const ch=hit(e),h=held.get(e.pointerId);if(!ch||(h&&h.ch===ch))return;start(e.pointerId,ch);draw();});
+const up=e=>{act.delete(e.pointerId);if(held.has(e.pointerId))start(e.pointerId,null);draw();};
+cv.addEventListener('pointerup',up);cv.addEventListener('pointercancel',up);
+// ---------- Two pads: left = inversion, right = triad ----------
+const padsEl=document.getElementById('pads'),refreshers=[],actions=[];
+[['Inv','inv',()=>inv,v=>inv=v],['Triad','tri',()=>tri,v=>tri=v]].forEach(([name,cls,get,set])=>{
+ const el=document.createElement('div');el.className='pad '+cls;const btns=[];
+ const press=d=>{ensure();set(d<0||get()===d?null:d);refreshers.forEach(f=>f());if(ctx)revoice();draw();};actions.push(press);
+ [[],[0,'\u25B2'],[],[2,'\u25C0'],[-1,name],[3,'\u25B6'],[],[1,'\u25BC'],[]].forEach(([d,s])=>{
+  if(d===undefined){el.appendChild(document.createElement('i'));return;}
+  const b=document.createElement('button');b.textContent=s;if(d<0)b.className='mid';b.dataset.d=d;btns.push(b);
+  b.onpointerdown=e=>{e.preventDefault();press(d);};
+  el.appendChild(b);});
+ refreshers.push(()=>btns.forEach(b=>b.classList.toggle('on',+b.dataset.d===get())));
+ padsEl.appendChild(el);});
+// Keyboard: W/A/S/D = up/left/down/right on the left (inversion) pad; hold Shift for the right (triad) pad; Q = clear.
+addEventListener('keydown',e=>{if(e.repeat||e.ctrlKey||e.metaKey||e.altKey||document.activeElement.tagName==='SELECT')return;
+ const d={KeyW:0,KeyS:1,KeyA:2,KeyD:3,KeyQ:-1}[e.code];if(d===undefined)return;e.preventDefault();actions[e.shiftKey?1:0](d);});
+// ---------- Top bar ----------
+const toneSel=document.getElementById('tone'),zoom=document.getElementById('zoom'),modeB=document.getElementById('mode');
+Object.keys(TONES).forEach(n=>toneSel.add(new Option(n,n,false,n==='Piano')));
+toneSel.onchange=()=>tone=TONES[toneSel.value];
+const oLb=()=>oL.textContent='Octave '+(oct+2);
+oD.onclick=()=>{oct=Math.max(-1,oct-1);oLb();};oU.onclick=()=>{oct=Math.min(3,oct+1);oLb();};oLb();
+zoom.oninput=fit;
+modeB.onclick=()=>{playMode=!playMode;modeB.textContent='Mode: '+(playMode?'Play':'Scroll');cv.style.touchAction=playMode?'none':'auto';};
+const root=document.documentElement,isDark=()=>root.dataset.theme?root.dataset.theme==='dark':matchMedia('(prefers-color-scheme:dark)').matches,thL=()=>th.textContent=isDark()?'Light mode':'Dark mode';
+th.onclick=()=>{root.dataset.theme=isDark()?'light':'dark';thL();draw();};thL();
+if(!root.requestFullscreen)fs.style.display='none';
+fs.onclick=()=>{if(document.fullscreenElement)document.exitFullscreen();else root.requestFullscreen().catch(()=>{});};
+addEventListener('fullscreenchange',()=>{fs.textContent=document.fullscreenElement?'Exit fullscreen':'Fullscreen';fit();});
+zoom.value=Math.max(24,Math.min(60,Math.floor((wrap.clientWidth-2*24)/16)));
+matchMedia('(prefers-color-scheme:dark)').addEventListener('change',()=>{thL();draw();});
+addEventListener('resize',draw);fit();
+})();
+</script></body></html>
