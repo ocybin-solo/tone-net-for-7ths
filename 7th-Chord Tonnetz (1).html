@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>7th-Chord Tonnetz</title>
+<style>
+:root{--bg:#fafafa;--fg:#222;--panel:#e9e9ec;--ring:#111;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#15171a;--fg:#e8e8e8;--panel:#262a30;--ring:#fff;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#15171a;--fg:#e8e8e8;--panel:#262a30;--ring:#fff;color-scheme:dark}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--fg);font:14px system-ui,sans-serif;display:flex;flex-direction:column}
+#bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px 10px;background:var(--panel)}
+#bar button,#bar select{font:inherit;padding:6px 10px;border-radius:8px;border:1px solid #8886;background:var(--bg);color:var(--fg)}
+#bar label{display:flex;align-items:center;gap:6px}
+#wrap{flex:1;overflow:auto;min-height:0}
+canvas{display:block;touch-action:none;user-select:none;-webkit-user-select:none}
+#hint{padding:4px 10px;font-size:12px;opacity:.75}
+</style></head><body>
+<div id="bar">
+ <label>Tone <select id="tone"></select></label>
+ <span><button id="oD">−</button> <b id="oL">Octave 3</b> <button id="oU">+</button></span>
+ <label>Zoom <input id="zoom" type="range" min="18" max="80" value="40"></label>
+ <button id="mode">Mode: Play</button> <button id="th">Dark mode</button> <button id="fs">Fullscreen</button>
+</div>
+<div id="wrap"><canvas id="cv"></canvas></div>
+<div id="hint">Hold a diamond to sound its chord, slide to move between chords. Touch a small note name and drag onto a chord (or drag from a chord to a note and back) to make that note the chord's lowest note; let go to clear it. Notes don't sound. Use Scroll mode to pan when zoomed in.</div>
+<script>
+(function(){
+// ---------- Grid data (transcribed from the image) ----------
+// Notes sit at lattice points (r,c) where r+c is odd; chords at r+c even; each chord = its 4 neighbours.
+const ROWS="6a7b7b80 303041415 859596a6 a1a2b2b30 37374848 b809091a1 51526263 6a7a7b8b8 b3040415 85859696a 1a2a2b3b 363747485 80809191 415252636 a6a7b7b8 b30304141 4859596a".split(" ");
+const note=(r,c)=>parseInt(ROWS[r][r%2==0?(c-1)/2:c/2],16);
+const TY=[[[0,4,7,10],[0,3,5,10],[0,3,6,10],[0,4,5,11]],[[0,4,5,10],[0,3,7,10],[0,4,6,11],[0,4,7,11]]];
+const NM=[['7','m11','ø7','Δ11'],['11','m7','Δ#11','Δ7']];
+const PC=['C','Db','D','Eb','E','F','F#','G','Ab','A','Bb','B'];
+const COL=['#e57373','#fff176','#aed581','#64b5f6'];
+const chords={};
+for(let r=1;r<=15;r++)for(let c=1;c<=15;c++){if((r+c)%2)continue;
+ const k=((c+5*r+2)/2)%4,p=r%2?0:1,ns=[note(r-1,c),note(r+1,c),note(r,c-1),note(r,c+1)],want=TY[p][k].slice().sort((a,b)=>a-b).join();
+ const root=ns.find(n=>ns.map(m=>(m-n+12)%12).sort((a,b)=>a-b).join()===want);
+ chords[r+','+c]={r,c,k,root,name:PC[root]+NM[p][k],pcs:ns,iv:TY[p][k]};}
+// ---------- Sound: tiny additive engine (uses window.Synth if present) ----------
+const TONES={
+ Sine:{p:[[1,1]],a:.02,s:1,d:1,rel:.25},
+ Flute:{p:[[1,1],[2,.3],[3,.12]],a:.07,s:1,d:1,rel:.3},
+ Piano:{p:[[1,1],[2,.5],[3,.3],[4,.15],[5,.1],[6,.06]],a:.005,s:.18,d:2.2,rel:.35},
+ Bell:{p:[[1,1],[2.76,.5],[5.4,.3],[8.93,.15]],a:.004,s:.12,d:3,rel:.6}};
+let ctx,master,oct=1,tone=TONES.Piano;
+function ensure(){if(!ctx){ctx=new(window.AudioContext||window.webkitAudioContext)();master=ctx.createGain();master.gain.value=.22;
+ const lim=ctx.createDynamicsCompressor();master.connect(lim);lim.connect(ctx.destination);}
+ if(ctx.state!=='running')ctx.resume();}
+function hold(midi){const f=440*Math.pow(2,(midi-69)/12),t=ctx.currentTime,g=ctx.createGain(),T=tone;
+ g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(.5,t+T.a);g.gain.setTargetAtTime(.5*T.s,t+T.a,T.d/3);g.connect(master);
+ const os=T.p.map(([m,a])=>{const o=ctx.createOscillator(),pg=ctx.createGain();o.frequency.value=f*m;pg.gain.value=a/ T.p.length*1.6;o.connect(pg);pg.connect(g);o.start(t);return o});
+ return{g,os,rel:T.rel};}
+function release(v){const t=ctx.currentTime;v.g.gain.cancelScheduledValues(t);v.g.gain.setValueAtTime(v.g.gain.value,t);v.g.gain.setTargetAtTime(0,t,v.rel/4);v.os.forEach(o=>o.stop(t+v.rel*1.5+.1));}
+// ---------- Board ----------
+const cv=document.getElementById('cv'),wrap=document.getElementById('wrap'),g2=cv.getContext('2d');
+let u=40,pad=24,dpr=1,playMode=true,bass=null;const held=new Map();// pointerId -> {key,voices,pcs}
+function fit(){u=Math.max(+zoom.value,18);pad=u*.7;dpr=window.devicePixelRatio||1;const S=16*u+2*pad;cv.style.width=cv.style.height=S+'px';cv.width=cv.height=S*dpr;draw();}
+function rr(x,y,s,rad){g2.beginPath();g2.moveTo(x-s/2+rad,y-s/2);g2.arcTo(x+s/2,y-s/2,x+s/2,y+s/2,rad);g2.arcTo(x+s/2,y+s/2,x-s/2,y+s/2,rad);g2.arcTo(x-s/2,y+s/2,x-s/2,y-s/2,rad);g2.arcTo(x-s/2,y-s/2,x+s/2,y-s/2,rad);g2.closePath();}
+function draw(){const css=getComputedStyle(document.documentElement),fg=css.getPropertyValue('--fg').trim(),ring=css.getPropertyValue('--ring').trim();
+ g2.setTransform(dpr,0,0,dpr,0,0);g2.clearRect(0,0,cv.width,cv.height);
+ const lit=new Set(),corner=new Set(),on=new Set();
+ held.forEach(h=>{on.add(h.key);h.pcs.forEach(p=>lit.add(p));h.pts.forEach(q=>corner.add(q))});
+ g2.textAlign='center';g2.textBaseline='middle';
+ for(const k in chords){const h=chords[k],x=pad+h.c*u,y=pad+h.r*u,isOn=on.has('c'+k);
+  g2.save();g2.translate(x,y);g2.rotate(Math.PI/4);rr(0,0,isOn?1.08*u:.95*u,.26*u*.95);g2.fillStyle=COL[h.k];g2.globalAlpha=lit.size&&!isOn?.55:1;g2.fill();
+  if(isOn){g2.lineWidth=Math.max(2,u*.06);g2.strokeStyle=ring;g2.stroke();}else if(bass&&bass.adj.has(k)){g2.lineWidth=Math.max(2,u*.05);g2.strokeStyle='#ff9800';g2.stroke();}g2.restore();g2.globalAlpha=1;
+  g2.fillStyle='#111';let fs=u*.27;g2.font='700 '+fs+'px system-ui,sans-serif';const w=g2.measureText(h.name).width;if(w>u*.9){fs*=u*.9/w;g2.font='700 '+fs+'px system-ui,sans-serif';}
+  g2.fillText(h.name,x,y+fs*.05);}
+ for(let r=0;r<=16;r++)for(let c=0;c<=16;c++){if((r+c)%2==0)continue;
+  const p=note(r,c),x=pad+c*u,y=pad+r*u,q=r+','+c;
+  if(bass&&bass.q===q){g2.beginPath();g2.arc(x,y,u*.23,0,7);g2.fillStyle='#ff9800';g2.fill();g2.fillStyle='#111';}else if(corner.has(q)){g2.beginPath();g2.arc(x,y,u*.2,0,7);g2.fillStyle=ring;g2.fill();g2.fillStyle=getComputedStyle(document.body).backgroundColor;}
+  else{if(lit.has(p)){g2.beginPath();g2.arc(x,y,u*.19,0,7);g2.fillStyle='#8886';g2.fill();}g2.fillStyle=fg;}
+  g2.font='600 '+u*.2+'px system-ui,sans-serif';g2.fillText(PC[p],x,y);}
+}
+function hit(ev,allowNote){const b=cv.getBoundingClientRect(),c=(ev.clientX-b.left-pad)/u,r=(ev.clientY-b.top-pad)/u,rr_=Math.round(r),cc=Math.round(c);
+ if(allowNote&&(rr_+cc)%2&&rr_>=0&&rr_<=16&&cc>=0&&cc<=16&&Math.abs(r-rr_)+Math.abs(c-cc)<.32)return{note:1,r:rr_,c:cc,pc:note(rr_,cc)};
+ let best=null,bd=9;for(const k in chords){const h=chords[k],d=Math.abs(h.r-r)+Math.abs(h.c-c);if(d<bd){bd=d;best=h}}
+ if(!best||bd>.95)return null;
+ 
+ return{key:'c'+best.r+','+best.c,pcs:best.pcs,pts:[[best.r-1,best.c],[best.r+1,best.c],[best.r,best.c-1],[best.r,best.c+1]].map(a=>a.join(',')),midi:voice(best),ch:best};}
+function start(id,t){const h=held.get(id);if(h)h.voices.forEach(release);if(!t){held.delete(id);return}
+ held.set(id,{key:t.key,pcs:t.pcs,pts:t.pts,ch:t.ch,voices:t.midi.map(hold)});}
+// Lowest-note rule: if a bass note is picked and the chord contains it, stack the chord upward from that note; otherwise root position.
+function voice(ch){const b=bass&&ch.pcs.includes(bass.pc)?bass.pc:ch.root,base=36+12*oct+b;return ch.pcs.map(p=>(p-b+12)%12).sort((x,y)=>x-y).map(i=>base+i);}
+function setBass(n,id){const q=n&&n.r+','+n.c;if(n&&bass&&bass.q===q){bass.owner=id;return;}if(!n)bass=null;else{const adj=new Set();[[n.r-1,n.c],[n.r+1,n.c],[n.r,n.c-1],[n.r,n.c+1]].forEach(a=>{const k=a.join(',');if(chords[k])adj.add(k)});bass={q,pc:n.pc,adj,owner:id};}
+ held.forEach(h=>{if(h.ch){h.voices.forEach(release);h.voices=voice(h.ch).map(hold);}});}
+cv.addEventListener('pointerdown',e=>{if(!playMode)return;ensure();const t=hit(e,true);cv.setPointerCapture(e.pointerId);if(t&&t.note){setBass(t,e.pointerId);held.set(e.pointerId,{key:'n'+t.r+','+t.c,pcs:[t.pc],pts:[t.r+','+t.c],ch:null,voices:[]});}else start(e.pointerId,t);draw();e.preventDefault();});
+cv.addEventListener('pointermove',e=>{if(!playMode||!held.has(e.pointerId))return;const t=hit(e,true),h=held.get(e.pointerId);if(!t)return;if(t.note){setBass(t,e.pointerId);draw();return;}if(t.key===h.key)return;start(e.pointerId,t);draw();});
+const up=e=>{if(held.has(e.pointerId))start(e.pointerId,null);if(bass&&bass.owner===e.pointerId)setBass(null);draw();};
+cv.addEventListener('pointerup',up);cv.addEventListener('pointercancel',up);
+// ---------- Controls ----------
+const toneSel=document.getElementById('tone'),zoom=document.getElementById('zoom'),modeB=document.getElementById('mode');
+Object.keys(TONES).forEach(n=>toneSel.add(new Option(n,n,false,n==='Piano')));
+toneSel.onchange=()=>tone=TONES[toneSel.value];
+const oLb=()=>oL.textContent='Octave '+(oct+2);oD.onclick=()=>{oct=Math.max(-1,oct-1);oLb();};oU.onclick=()=>{oct=Math.min(3,oct+1);oLb();};oLb();
+zoom.oninput=fit;
+const root=document.documentElement,isDark=()=>root.dataset.theme?root.dataset.theme==='dark':matchMedia('(prefers-color-scheme:dark)').matches,thL=()=>th.textContent=isDark()?'Light mode':'Dark mode';
+th.onclick=()=>{root.dataset.theme=isDark()?'light':'dark';thL();draw();};thL();
+if(!root.requestFullscreen)fs.style.display='none';
+fs.onclick=()=>{if(document.fullscreenElement)document.exitFullscreen();else root.requestFullscreen().catch(()=>{});};
+addEventListener('fullscreenchange',()=>{fs.textContent=document.fullscreenElement?'Exit fullscreen':'Fullscreen';fit();});
+modeB.onclick=()=>{playMode=!playMode;modeB.textContent='Mode: '+(playMode?'Play':'Scroll');cv.style.touchAction=playMode?'none':'auto';};
+zoom.value=Math.max(24,Math.min(60,Math.floor((wrap.clientWidth-2*24)/16)));
+matchMedia('(prefers-color-scheme:dark)').addEventListener('change',draw);
+addEventListener('resize',draw);fit();
+})();
+</script></body></html>
